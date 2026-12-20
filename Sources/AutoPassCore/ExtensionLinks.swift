@@ -2,12 +2,14 @@ import Foundation
 
 /// Where to install or turn on Apple's iCloud Passwords extension, per browser.
 public enum ExtensionLinks {
-    /// Edge has its own listing and ID; every other Chromium browser uses the Chrome Web Store one.
+    /// Firefox and Edge have their own listings and IDs. Other Chromium browsers use the Chrome Web Store.
     public static func extensionID(forSigningID signingID: String) -> String {
-        signingID.hasPrefix("com.microsoft.edgemac") ? "mfbcdcnpokpoajjciilocoachedjkima" : "pejdijmoenmkgeppbflobdenhhabjlaj"
+        if signingID == FirefoxExtension.browserID { return FirefoxExtension.primaryID }
+        return signingID.hasPrefix("com.microsoft.edgemac") ? "mfbcdcnpokpoajjciilocoachedjkima" : "pejdijmoenmkgeppbflobdenhhabjlaj"
     }
 
     public static func installURL(forSigningID signingID: String) -> URL {
+        if signingID == FirefoxExtension.browserID { return URL(string: "https://addons.mozilla.org/firefox/addon/icloud-passwords/")! }
         let id = extensionID(forSigningID: signingID)
         if signingID.hasPrefix("com.microsoft.edgemac") {
             return URL(string: "https://microsoftedge.microsoft.com/addons/detail/icloud-passwords/\(id)")!
@@ -17,7 +19,8 @@ public enum ExtensionLinks {
 
     /// The browser's own extensions page for this extension, where it can be turned on.
     public static func manageURL(forSigningID signingID: String) -> URL {
-        URL(string: "\(internalScheme(forSigningID: signingID))://extensions/?id=\(extensionID(forSigningID: signingID))")!
+        if signingID == FirefoxExtension.browserID { return URL(string: "about:addons")! }
+        return URL(string: "\(internalScheme(forSigningID: signingID))://extensions/?id=\(extensionID(forSigningID: signingID))")!
     }
 
     static func internalScheme(forSigningID id: String) -> String {

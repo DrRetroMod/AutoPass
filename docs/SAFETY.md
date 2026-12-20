@@ -6,13 +6,15 @@ AutoPass types only when **all** of these hold, re-checked after any approval pr
 
 | Check | Why |
 |---|---|
-| Code window belongs to Apple's signed helper (`com.apple.PasswordManagerBrowserExtensionHelper`) started for one of Apple's two extension IDs | the code can't be spoofed by another app's window |
+| Code window belongs to Apple's signed helper (`com.apple.PasswordManagerBrowserExtensionHelper`) started for an official extension ID | the code can't be spoofed by another app's window |
 | The browser that started the helper matches a trusted entry by **code signature** (identifier + Apple-issued team ID) | renamed or copied apps aren't trusted |
 | Browser wasn't launched with `--user-data-dir`, `--remote-debugging-*`, `--load-extension`, `--headless`, … (on by default, can be turned off) | a throwaway browser can host a forged extension, which a code signature alone can't rule out |
-| Exactly one extension popup is open, at `chrome-extension://<Apple's ID>/page_popup.html`, with six empty boxes and the first focused | typing only into Apple's page |
+| Exactly one extension popup is open, at the verified extension origin and `/page_popup.html`, with six empty boxes and the first focused | typing only into Apple's page |
 | The browser is the frontmost app (always required) and you've stopped typing | you're present and not interleaving keystrokes |
 | Touch ID or password approval before typing (off by default; remembered for a short, configurable time) | a human decided |
 | At most N codes per M minutes | no retry loops hammering the helper's lockout |
+
+Firefox uses a profile-specific extension origin. AutoPass reads Firefox’s extension debugging page through Accessibility to match the add-on ID with its popup origin, then saves the mapping to its keychain after a successful pairing. If the expected popup is missing, AutoPass clears the mapping and rechecks it. The debugging page does not attest to an add-on's signature or protect against a temporary add-on using the same ID. Use the official Apple add-on, and do not load a temporary add-on with its ID. AutoPass requires a standard Mozilla-signed Firefox launch without profile or debugging flags.
 
 Delivery: digits go straight to the browser process (`postToPid`), one at a time. Each is confirmed in the popup's field before the next, and typing aborts if focus moves or a real keystroke arrives. The clipboard is never used, codes are never logged or stored (only a salted-in-memory fingerprint to avoid retyping the same code), and the app has no networking code.
 

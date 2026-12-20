@@ -56,6 +56,40 @@ enum KeychainPolicyStore {
         }
     }
 
+    /// The Firefox popup mapping was read from Firefox's own interface and confirmed by a successful pairing.
+    private static var firefoxQuery: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: service, kSecAttrAccount as String: "firefox-popup-v1"]
+    }
+
+    static func loadFirefoxHosts() -> [String: String] {
+        var q = firefoxQuery
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data,
+              let raw = try? JSONDecoder().decode([String: String].self, from: data) else { return [:] }
+        var clean: [String: String] = [:]
+        for (id, host) in raw where FirefoxExtension.officialIDs.contains(id) {
+            if let uuid = UUID(uuidString: host) { clean[id] = uuid.uuidString.lowercased() }
+        }
+        return Set(clean.values).count == clean.count ? clean : [:]
+    }
+
+    static func saveFirefoxHosts(_ hosts: [String: String]) {
+        guard !hosts.isEmpty, let data = try? JSONEncoder().encode(hosts) else { return }
+        let status = SecItemUpdate(firefoxQuery as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if status == errSecItemNotFound {
+            var add = firefoxQuery
+            add[kSecValueData as String] = data
+            add[kSecAttrLabel as String] = "AutoPass Firefox extension identity"
+            _ = SecItemAdd(add as CFDictionary, nil)
+        }
+    }
+
+    static func clearFirefoxHosts() { _ = SecItemDelete(firefoxQuery as CFDictionary) }
+
     struct StoreError: LocalizedError {
         let status: OSStatus
         var errorDescription: String? { SecCopyErrorMessageString(status, nil) as String? ?? "keychain error \(status)" }

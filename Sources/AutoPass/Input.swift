@@ -71,6 +71,14 @@ extension KeyInjector {
         return true
     }
 
+    static func closeTab(toPID pid: pid_t) {
+        let source = CGEventSource(stateID: .privateState)
+        guard let down = CGEvent(keyboardEventSource: source, virtualKey: 13, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: 13, keyDown: false) else { return }
+        down.flags = .maskCommand; up.flags = .maskCommand
+        down.postToPid(pid); up.postToPid(pid)
+    }
+
     /// Escape, delivered to one process; closes an extension popup that has focus.
     static func escape(toPID pid: pid_t) {
         let source = CGEventSource(stateID: .privateState)

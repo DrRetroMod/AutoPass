@@ -22,6 +22,7 @@ public struct PairingFacts: Equatable, Sendable {
     public var browserIsFrontmost = false
 
     public var popupURL: String?
+    public var firefoxPopupHosts: [String: String] = [:]
     public var popupFieldCount = 0
     public var popupFieldsEmpty = false
     public var popupFirstFieldFocused = false
@@ -94,7 +95,7 @@ public enum PairingPolicy {
         guard f.browserMatchesTrusted else { return .browserNotTrusted }
         if policy.refuseDebugFlags, !f.browserLaunchFlags.isEmpty { return .riskyFlags(f.browserLaunchFlags) }
         guard f.browserIsFrontmost else { return .browserNotFrontmost }       // never optional
-        guard let url = f.popupURL, ICloudExtension.isPopupURL(url, extensionID: extensionID) else { return .popupWrongPage }
+        guard let url = f.popupURL, ICloudExtension.isPopupURL(url, extensionID: extensionID, firefoxHosts: f.firefoxPopupHosts) else { return .popupWrongPage }
         guard f.popupFieldCount == 6 else { return .popupWrongShape(fields: f.popupFieldCount) }
         guard f.popupFieldsEmpty else { return .popupNotEmpty }
         guard f.popupFirstFieldFocused else { return .popupNotFocused }

@@ -444,3 +444,56 @@ import Testing
                 == "AutoPass hat den Code nicht eingetippt. Der Browser ist nicht im Vordergrund.")
     }
 }
+
+@Suite struct FirefoxExtensionTests {
+    private let id = FirefoxExtension.primaryID
+    private let host = "e11fb624-8fda-46e4-9337-a9bcb34294e1"
+
+    @Test func recognizesOnlyAppleFirefoxNativeMessagingArguments() {
+        let manifest = FirefoxExtension.nativeManifest
+        #expect(ICloudExtension.extensionID(fromHelperArguments: ["/helper", manifest, id]) == id)
+        #expect(ICloudExtension.extensionID(fromHelperArguments: ["/helper", manifest, "lookalike@apple.com"]) == nil)
+        #expect(ICloudExtension.extensionID(fromHelperArguments: ["/helper", "/tmp/com.apple.passwordmanager.json", id]) == nil)
+    }
+
+    @Test func bindsPopupToSignedActiveAddonAndItsProfileUUID() {
+        let prefs = #"user_pref("extensions.webextensions.uuids", "{\"\#(id)\":\"\#(host)\"}");"#
+        func registry(_ active: Bool, _ signed: Int) -> Data {
+            Data(#"{"addons":[{"id":"\#(id)","active":\#(active),"location":"app-profile","signedState":\#(signed)}]}"#.utf8)
+        }
+        let hosts = FirefoxExtension.popupHosts(prefs: prefs, extensions: registry(true, 2))
+        let popup = "moz-extension://\(host)/page_popup.html?popupWindow=1"
+        #expect(hosts == [id: host])
+        #expect(ICloudExtension.isPopupURL(popup, extensionID: id, firefoxHosts: hosts))
+        #expect(!ICloudExtension.isPopupURL(popup, extensionID: id))
+        #expect(!ICloudExtension.isPopupURL("moz-extension://\(host).example/page_popup.html", extensionID: id, firefoxHosts: hosts))
+        #expect(!ICloudExtension.isPopupURL("moz-extension://\(host)/other.html", extensionID: id, firefoxHosts: hosts))
+        #expect(!ICloudExtension.isPopupURL(popup, extensionID: "apple-passwords-firefox-extension@apple.com", firefoxHosts: hosts))
+        #expect(FirefoxExtension.popupHosts(prefs: prefs, extensions: registry(false, 2)).isEmpty)
+        #expect(FirefoxExtension.popupHosts(prefs: prefs, extensions: registry(true, 0)).isEmpty)
+    }
+
+    @Test func policyRequiresFirefoxPopupBindingAndStillChecksFocus() {
+        var facts = PairingPolicyTests.good()
+        facts.helperExtensionID = id
+        facts.popupURL = "moz-extension://\(host)/page_popup.html"
+        #expect(PairingPolicy.evaluate(facts, policy: SecurityPolicy()) == .popupWrongPage)
+        facts.firefoxPopupHosts = [id: host]
+        #expect(PairingPolicy.evaluate(facts, policy: SecurityPolicy()) == nil)
+        facts.browserIsFrontmost = false
+        #expect(PairingPolicy.evaluate(facts, policy: SecurityPolicy()) == .browserNotFrontmost)
+    }
+
+    @Test func ambiguousOrUnrecognizedProfilesAreRejected() {
+        let ini = "[Install123]\nDefault=Profiles/abc.default-release\n"
+        #expect(FirefoxExtension.defaultProfile(in: ini) == "Profiles/abc.default-release")
+        #expect(FirefoxExtension.defaultProfile(in: ini + "[Install456]\nDefault=Profiles/xyz.default-release\n") == nil)
+        #expect(FirefoxExtension.defaultProfile(in: "[Install123]\nDefault=Profiles/../outside\n") == nil)
+        #expect(FirefoxExtension.defaultProfile(in: "[Profile0]\nDefault=Profiles/unverified\n") == nil)
+    }
+
+    @Test func usesFirefoxAddonPages() {
+        #expect(ExtensionLinks.installURL(forSigningID: FirefoxExtension.browserID).host == "addons.mozilla.org")
+        #expect(ExtensionLinks.manageURL(forSigningID: FirefoxExtension.browserID).absoluteString == "about:addons")
+    }
+}

@@ -18,7 +18,7 @@
 
 ## What it does
 
-Apple's iCloud Passwords extension for Chrome, Edge, Vivaldi, Brave, Arc and other browsers pairs with your Mac by showing a 6-digit code that you have to retype. It happens after every browser restart and every few hours. AutoPass types the code for you, with checks that make it about as safe as doing it by hand.
+Apple's iCloud Passwords extension for Chrome, Edge, Firefox, Vivaldi, Brave, Arc and other browsers pairs with your Mac by showing a 6-digit code that you have to retype. It happens after every browser restart and every few hours. AutoPass types the code for you, with checks that make it about as safe as doing it by hand.
 
 - **Starts by itself.** About a second after you start browsing and pause, AutoPass opens iCloud Passwords, types the code and closes the popup again.
 - **Works with several browsers at once**, each with its own pair and pause buttons. Add any browser that Apple's helper supports.
@@ -28,11 +28,13 @@ Apple's iCloud Passwords extension for Chrome, Edge, Vivaldi, Brave, Arc and oth
 
 ## Install
 
-1. **Download** the latest `AutoPass-x.y.z.zip` from [Releases](https://github.com/ZhehanZhang/AutoPass/releases), unzip it and move AutoPass to Applications. It's signed and notarized by Apple and runs on macOS 14 or later, on Apple silicon and Intel.
+1. **Download** the latest `AutoPass-x.y.z.zip` from [Releases](https://github.com/ZhehanZhang/AutoPass/releases), unzip it and move AutoPass to Applications. This fork's release is not notarized and runs on macOS 14 or later, on Apple silicon and Intel.
 2. **Add iCloud Passwords to your browser.** If it isn't there, AutoPass offers to install it or turn it on for you. Pinning it to the toolbar is optional.
 3. **Open AutoPass and allow Accessibility** when it asks. AutoPass can't see Apple's code window or type without it, and it carries on by itself as soon as you turn it on in System Settings.
 
 That's all. Start your browser and carry on browsing.
+
+For Firefox, install [Apple’s iCloud Passwords add-on](https://addons.mozilla.org/firefox/addon/icloud-passwords/) and add Firefox under **Settings → Browsers**. The first pairing briefly opens Firefox’s extension debugging page to identify the popup; after a successful pairing AutoPass saves that identity for future attempts. AutoPass supports the standard Mozilla-signed Firefox build launched with its normal profile.
 
 ## Is it safe?
 

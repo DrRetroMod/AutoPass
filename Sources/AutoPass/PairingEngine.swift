@@ -45,12 +45,12 @@ actor PairingEngine {
 
     // Timings: everything here is tuned to feel instant while still waiting for the page and the user.
     private enum Timing {
-        static let idleTick: Duration = .milliseconds(250)
+        static let idleTick: Duration = .milliseconds(100)
         static let hotTick: Duration = .milliseconds(25)       // while a pairing is under way
         static let hotWindow: TimeInterval = 5                 // how long after opening the popup to stay on the fast tick
         static let browserSettle: TimeInterval = 0.6           // browser has been running this long
         static let userPause: TimeInterval = 0.5               // no keys/clicks/scrolling before AutoPass acts on its own
-        static let pageSettle: TimeInterval = 0.15             // a web page has been showing this long
+        static let pageSettle: TimeInterval = 0.10             // a web page has been showing this long
         static let codeWait: TimeInterval = 2.0                // after AutoPass opens the popup, how long to wait for a code
         static let codeWaitUserRequested: TimeInterval = 1.4   // after Pair Now: answer quickly if it was already paired
         static let extensionsMenuWait: TimeInterval = 2.0      // how long to wait for the Extensions menu to list iCloud Passwords
@@ -63,6 +63,8 @@ actor PairingEngine {
     /// iCloud Passwords is found by this part of its name (it's the same in every browser).
     private let toolbarHint = "iCloud"
     /// Keep the popup out of sight while pairing runs (restored if it can't finish). Apple's own window is never moved.
+    private var firefoxAccessibilityHosts: [pid_t: [String: String]] = [:]
+    private var firefoxCachedIdentityUsed = Set<pid_t>()
     private var hideWindows: Bool
     private let windowWatch = WindowWatch()
     private let helperObserver = HelperWindowObserver()
@@ -299,6 +301,15 @@ actor PairingEngine {
             // A popup that's been typed into, or has been waiting a long time, is no use any more: start over with a fresh one
             // instead of refusing forever.
             let waited = denialSince[reading.pid].map { Date().timeIntervalSince($0.since) } ?? 0
+            if denial == .popupNotFound, waited > 4, firefoxCachedIdentityUsed.remove(reading.parentPID) != nil {
+                KeychainPolicyStore.clearFirefoxHosts()
+                firefoxAccessibilityHosts[reading.parentPID] = nil
+                handledCodes.insert(key)
+                restoreWindows(browserPID: reading.parentPID)
+                scheduleRetry(browserPID: reading.parentPID)
+                log(.info, "Firefox's extension identity changed. AutoPass will check it again.")
+                return
+            }
             let dirty = denial == .popupNotEmpty || denial == .popupNotFocused
             if (dirty && waited > 1.5) || (denial.isTransient && waited > 25) {
                 handledCodes.insert(key)
@@ -350,6 +361,9 @@ actor PairingEngine {
         }
         switch outcome {
         case .success:
+            if let hosts = firefoxAccessibilityHosts[reading.parentPID], !hosts.isEmpty {
+                KeychainPolicyStore.saveFirefoxHosts(hosts)
+            }
             markPaired(helper: reading.pid)
             extensionMissing.remove(reading.parentPID)
             log(.info, "Paired with \(browserName)")
@@ -394,11 +408,11 @@ actor PairingEngine {
     /// The page's own ✕ works without the browser being in front; Escape is the fallback.
     private func abandonPopup(browserPID: pid_t) async {
         popupCache[browserPID] = nil
-        let popups = browserScanner.extensionPopups(pid: browserPID)
+        let popups = extensionPopups(pid: browserPID)
         guard popups.count == 1, let popup = popups.first else { return }              // the browser already closed it
         if let close = popup.closeButton, browserScanner.press(close) { return }
         if NSWorkspace.shared.frontmostApplication?.processIdentifier == browserPID,
-           let focused = browserScanner.focusedPageURL(pid: browserPID), ICloudExtension.isOfficialPopupURL(focused) {
+           let focused = browserScanner.focusedPageURL(pid: browserPID), ICloudExtension.isOfficialPopupURL(focused, firefoxHosts: firefoxPopupHosts(pid: browserPID)) {
             KeyInjector.escape(toPID: browserPID)
         }
     }
@@ -425,16 +439,17 @@ actor PairingEngine {
         let (trusted, flags) = trustCheck(pid: bpid)
         f.browserMatchesTrusted = trusted != nil
         f.browserLaunchFlags = flags
+        f.firefoxPopupHosts = firefoxPopupHosts(pid: bpid)
         f.browserIsFrontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier == bpid
 
         // Only look inside a browser we already trust.
         guard f.browserMatchesTrusted else { return (f, nil) }
         // The popup was scanned when it opened; re-reading just its values and focus is far cheaper than scanning again.
         var popups: [PopupReading]
-        if let cached = popupCache[bpid], Date().timeIntervalSince(cached.at) < 3, let fresh = browserScanner.refresh(cached.reading, pid: bpid) {
+        if trusted?.signingID != FirefoxExtension.browserID, let cached = popupCache[bpid], Date().timeIntervalSince(cached.at) < 3, let fresh = browserScanner.refresh(cached.reading, pid: bpid) {
             popups = [fresh]
         } else {
-            popups = browserScanner.extensionPopups(pid: bpid)
+            popups = browserScanner.extensionPopups(pid: bpid, firefoxHosts: f.firefoxPopupHosts)
             if popups.count == 1 { popupCache[bpid] = (popups[0], Date()) }
         }
         f.popupCount = popups.count
@@ -445,6 +460,57 @@ actor PairingEngine {
         f.popupFieldsEmpty = popup.values.allSatisfy { $0.isEmpty }
         f.popupFirstFieldFocused = popup.focusedIndex == 0
         return (f, popups.count == 1 ? popup : nil)
+    }
+
+    private func extensionPopups(pid: pid_t) -> [PopupReading] {
+        browserScanner.extensionPopups(pid: pid, firefoxHosts: firefoxPopupHosts(pid: pid))
+    }
+
+    private func firefoxPopupHosts(pid: pid_t) -> [String: String] {
+        firefoxAccessibilityHosts[pid] ?? [:]
+    }
+
+    /// Read Firefox's own extension inventory for this pairing attempt. The page is temporary,
+    /// and is closed only while it remains focused and no physical keystroke has occurred.
+    private func refreshFirefoxExtensionIdentity(_ browser: RunningBrowser) async -> Bool {
+        let pid = browser.pid
+        firefoxAccessibilityHosts[pid] = nil
+        guard browser.trusted.signingID == FirefoxExtension.browserID,
+              browser.trusted.teamID == FirefoxExtension.browserTeamID,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return false }
+        let args = ProcessInspector.arguments(of: pid)
+        guard !args.isEmpty, args.dropFirst().allSatisfy({ $0.hasPrefix("-psn_") }) else { return false }
+        let before = Input.keyDownCount()
+        guard let appURL = browser.app.bundleURL else { return false }
+        let url = URL(string: "about:debugging#/runtime/this-firefox")!
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        do { _ = try await NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: config) }
+        catch { return false }
+        var hosts: [String: String] = [:]
+        for _ in 0..<150 {
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+                  Input.keyDownCount() == before else { return false }
+            if browserScanner.focusedPageURL(pid: pid) == url.absoluteString {
+                hosts = browserScanner.firefoxExtensionHosts(pid: pid)
+                if !hosts.isEmpty { break }
+            }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+              Input.keyDownCount() == before,
+              browserScanner.focusedPageURL(pid: pid) == url.absoluteString else { return false }
+        KeyInjector.closeTab(toPID: pid)
+        for _ in 0..<100 {
+            try? await Task.sleep(for: .milliseconds(20))
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+                  Input.keyDownCount() == before else { return false }
+            if browserScanner.focusedPageURL(pid: pid) != url.absoluteString {
+                firefoxAccessibilityHosts[pid] = hosts
+                return !hosts.isEmpty
+            }
+        }
+        return false
     }
 
     private func helperFactsFor(_ pid: pid_t) -> (signedByApple: Bool, extensionID: String?) {
@@ -459,7 +525,9 @@ actor PairingEngine {
 
     /// Hides the popup AutoPass opened (if the watcher hasn't already). If the browser won't let it move, it just stays where it is.
     private func hidePopups(_ popups: [PopupReading], browserPID: pid_t) {
-        guard hideWindows else { return }
+        // Firefox may report its main browser window as the popup owner. Moving it off-screen
+        // shifts the whole browser (and can switch displays or Spaces). Leave Firefox visible.
+        guard hideWindows, trustCheck(pid: browserPID).0?.signingID != FirefoxExtension.browserID else { return }
         let popupWindows = popups.compactMap(\.window)
         for window in popupWindows { WindowHider.shared.hide(window, owner: browserPID) }
         trace("\(browserName(for: browserPID)): popup hidden \(WindowHider.shared.isHiding(owner: browserPID))", key: "hidepopup-\(browserPID)")
@@ -533,9 +601,32 @@ actor PairingEngine {
             return .interrupted("you switched away from the browser")
         }
         let first = BrowserScanner.frame(fields[0])
-        guard let focus = AX.focused(appEl), BrowserScanner.sameSpot(BrowserScanner.frame(focus), first) else { return .interrupted("the selection moved off the first box") }
+        let isFirefox = trustCheck(pid: browserPID).0?.signingID == FirefoxExtension.browserID
+        let keysBeforeFocusWait = Input.keyDownCount()
+        func firstBoxIsFocused() -> Bool {
+            guard let focus = AX.focused(appEl), let first else { return false }
+            return BrowserScanner.sameSpot(BrowserScanner.frame(focus), first)
+        }
+        // Firefox can briefly transfer focus while its popup finishes opening. Allow it to settle
+        // without sending any keys or changing focus, but stop if the user interacts or switches apps.
+        if isFirefox && !firstBoxIsFocused() {
+            for _ in 0..<20 {
+                guard NSWorkspace.shared.frontmostApplication?.processIdentifier == browserPID,
+                      Input.keyDownCount() == keysBeforeFocusWait else { return .interrupted("you switched away or started typing") }
+                try? await Task.sleep(for: .milliseconds(15))
+                if firstBoxIsFocused() { break }
+            }
+        }
+        guard firstBoxIsFocused() else { return .interrupted("the selection moved off the first box") }
         guard AX.string(fields[0], kAXValueAttribute)?.isEmpty == true else { return .interrupted("the code boxes weren't empty") }
 
+        if isFirefox {
+            let hosts = firefoxPopupHosts(pid: browserPID)
+            guard let id = helperFactsFor(helperPID).extensionID, FirefoxExtension.officialIDs.contains(id),
+                  browserScanner.focusedPageURL(pid: browserPID) == popup.url,
+                  ICloudExtension.isPopupURL(popup.url, extensionID: id, firefoxHosts: hosts)
+            else { return .interrupted("the Firefox popup could not be verified") }
+        }
         beforeTyping()
         let keysBefore = Input.keyDownCount()
         guard KeyInjector.typeBurst(Array(code), toPID: browserPID) else { return .failed("it couldn't send the keys") }
@@ -549,7 +640,7 @@ actor PairingEngine {
         // The boxes took the code, or the popup already moved on.
         var landed = false
         for _ in 0..<60 {                                                    // up to ~0.9 s, normally the first poll
-            let popups = browserScanner.extensionPopups(pid: browserPID)
+            let popups = extensionPopups(pid: browserPID)
             if popups.isEmpty { landed = true; break }                       // closed itself after a good code
             if popups.count == 1 {
                 if popups[0].fields.isEmpty { return .success }              // already on the paired view
@@ -562,7 +653,7 @@ actor PairingEngine {
 
         // The extension submits on the sixth digit. The popup leaving its code view is the helper accepting it.
         for _ in 0..<200 {                                                   // up to ~3 s
-            let popups = browserScanner.extensionPopups(pid: browserPID)
+            let popups = extensionPopups(pid: browserPID)
             if popups.isEmpty { return .success }
             if popups.count == 1, popups[0].fields.isEmpty { return .success }
             if helperRejected() { return .failed("Apple's helper rejected the code") }
@@ -638,7 +729,7 @@ actor PairingEngine {
     private enum PopupState { case pairedView, codeEntry, gone }
 
     private func popupState(browserPID: pid_t) -> PopupState {
-        let popups = browserScanner.extensionPopups(pid: browserPID)
+        let popups = extensionPopups(pid: browserPID)
         guard popups.count == 1 else { return .gone }
         return popups[0].fields.isEmpty ? .pairedView : .codeEntry
     }
@@ -705,9 +796,9 @@ actor PairingEngine {
         popupCache[browserPID] = nil
         var target: PopupReading?
         for _ in 0..<160 {                                                 // up to ~2.5 s for the extension to finish pairing
-            let popups = browserScanner.extensionPopups(pid: browserPID)
+            let popups = extensionPopups(pid: browserPID)
             if popups.isEmpty { trace("popup already closed"); return }    // it closed itself
-            if popups.count == 1, popups[0].fields.isEmpty, ICloudExtension.isOfficialPopupURL(popups[0].url) { target = popups[0]; break }
+            if popups.count == 1, popups[0].fields.isEmpty, ICloudExtension.isOfficialPopupURL(popups[0].url, firefoxHosts: firefoxPopupHosts(pid: browserPID)) { target = popups[0]; break }
             try? await Task.sleep(for: .milliseconds(15))
         }
         guard let popup = target else { trace("not closing the popup: it never left the code-entry view"); return }
@@ -715,13 +806,13 @@ actor PairingEngine {
         func closed(within ms: Int) async -> Bool {
             for _ in 0..<(ms / 20) {
                 try? await Task.sleep(for: .milliseconds(20))
-                if browserScanner.extensionPopups(pid: browserPID).isEmpty { return true }
+                if extensionPopups(pid: browserPID).isEmpty { return true }
             }
             return false
         }
 
         if NSWorkspace.shared.frontmostApplication?.processIdentifier == browserPID,
-           let focused = browserScanner.focusedPageURL(pid: browserPID), ICloudExtension.isOfficialPopupURL(focused) {
+           let focused = browserScanner.focusedPageURL(pid: browserPID), ICloudExtension.isOfficialPopupURL(focused, firefoxHosts: firefoxPopupHosts(pid: browserPID)) {
             KeyInjector.escape(toPID: browserPID)
             if await closed(within: 300) { trace("closed the popup with Escape"); return }
             trace("Escape didn't close the popup")
@@ -753,12 +844,16 @@ actor PairingEngine {
     private func popupAppeared(browserPID: pid_t) async -> Bool {
         for _ in 0..<60 {                                                     // up to ~1.5 s
             try? await Task.sleep(for: .milliseconds(25))
-            let popups = browserScanner.extensionPopups(pid: browserPID)
+            // The helper window proves the press opened the extension; full popup verification still
+            // happens before typing. Checking it first avoids an expensive Firefox tree walk per poll.
+            let firefox = trustCheck(pid: browserPID).0?.signingID == FirefoxExtension.browserID
+            if firefox, HelperScanner.scan().contains(where: { $0.parentPID == browserPID && $0.hasWindow }) { return true }
+            let popups = extensionPopups(pid: browserPID)
             if !popups.isEmpty {
                 if popups.count == 1 { popupCache[browserPID] = (popups[0], Date()) }
                 windowWatch.stopHidingBrowserWindows(); hidePopups(popups, browserPID: browserPID); return true
             }
-            if HelperScanner.scan().contains(where: { $0.parentPID == browserPID && $0.hasWindow }) { return true }
+            if !firefox, HelperScanner.scan().contains(where: { $0.parentPID == browserPID && $0.hasWindow }) { return true }
         }
         return false
     }
@@ -776,6 +871,23 @@ actor PairingEngine {
         if policy.refuseDebugFlags, !flags.isEmpty {
             log(.warning, "AutoPass skipped \(name) because it was started with debugging options.")
             publish(.attention("\(name) has debugging options on")); return .failed
+        }
+
+        if browser.trusted.signingID == FirefoxExtension.browserID {
+            let args = ProcessInspector.arguments(of: browser.pid)
+            guard browser.trusted.teamID == FirefoxExtension.browserTeamID, !args.isEmpty,
+                  args.dropFirst().allSatisfy({ $0.hasPrefix("-psn_") }) else { return .failed }
+            let cached = KeychainPolicyStore.loadFirefoxHosts()
+            if !cached.isEmpty {
+                firefoxAccessibilityHosts[browser.pid] = cached
+                firefoxCachedIdentityUsed.insert(browser.pid)
+            } else {
+                firefoxCachedIdentityUsed.remove(browser.pid)
+                guard await refreshFirefoxExtensionIdentity(browser) else {
+                    log(.warning, "AutoPass couldn't verify Firefox's iCloud Passwords extension.")
+                    return .interrupted
+                }
+            }
         }
 
         let locateStart = Date()
@@ -847,7 +959,7 @@ actor PairingEngine {
     /// Watches the windows a press opens: hides them within a frame or two, and logs how long each was on screen.
     private func startWatch(_ browser: RunningBrowser) {
         let sink = self.sink
-        windowWatch.start(browserPID: browser.pid, browserName: browser.trusted.name, hide: hideWindows, seconds: 4) { sink.trace($0) }
+        windowWatch.start(browserPID: browser.pid, browserName: browser.trusted.name, hide: hideWindows && browser.trusted.signingID != FirefoxExtension.browserID, seconds: 4) { sink.trace($0) }
     }
 
     /// Opens the popup by choosing iCloud Passwords from the Extensions (puzzle piece) menu. If it isn't listed and

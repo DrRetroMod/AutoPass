@@ -189,7 +189,7 @@ final class AppModel: ObservableObject {
             let apps = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
             for url in apps where url.pathExtension == "app" {
                 guard let b = Bundle(url: url), let id = b.bundleIdentifier, supported.contains(id), !trusted.contains(id),
-                      !(id.hasPrefix("org.mozilla") || id.contains("firefox")) else { continue }   // Firefox uses a different extension
+                      (id == FirefoxExtension.browserID || !(id.hasPrefix("org.mozilla") || id.contains("firefox"))) else { continue }
                 let name = (b.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
                     ?? (b.object(forInfoDictionaryKey: "CFBundleName") as? String) ?? url.deletingPathExtension().lastPathComponent
                 found.append((name, url))

@@ -102,10 +102,13 @@ enum PageKind {
     /// web content from its own `chrome-extension://` pages, so these are descended into.
     case browserUI
 
-    static func of(_ url: String?) -> PageKind {
+    static func of(_ url: String?, firefoxHosts: [String: String] = [:]) -> PageKind {
         guard let url, let parts = URLComponents(string: url), let scheme = parts.scheme?.lowercased() else { return .browserUI }
         if ["http", "https", "file", "ftp", "about", "data", "blob", "view-source"].contains(scheme) { return .content }
         if scheme == "chrome-extension", ICloudExtension.officialIDs.contains(parts.host?.lowercased() ?? "") { return .officialExtension }
+        if scheme == "moz-extension" {
+            return ICloudExtension.isOfficialPopupURL(url, firefoxHosts: firefoxHosts) ? .officialExtension : .content
+        }
         return .browserUI
     }
 }
@@ -140,12 +143,12 @@ final class BrowserScanner {
     /// Depth-first walk of a window that treats web content correctly: browser-UI web areas are descended into,
     /// website content and Apple's popup are handed to `visit` but never entered. `budget` caps the work.
     @discardableResult
-    private func walkUI(_ el: AXUIElement, depth: Int = 0, budget: inout Int,
+    private func walkUI(_ el: AXUIElement, depth: Int = 0, budget: inout Int, firefoxHosts: [String: String] = [:],
                         _ visit: (AXUIElement, String, PageKind?) -> Step) -> Bool {
         guard budget > 0 else { return true }
         budget -= 1
         let role = AX.role(el)
-        let kind: PageKind? = role == "AXWebArea" ? PageKind.of(AX.url(el)) : nil
+        let kind: PageKind? = role == "AXWebArea" ? PageKind.of(AX.url(el), firefoxHosts: firefoxHosts) : nil
         switch visit(el, role, kind) {
         case .stop: return true
         case .skipChildren: return false
@@ -153,7 +156,7 @@ final class BrowserScanner {
         }
         guard depth < 40 else { return false }
         for child in AX.children(el) {
-            if walkUI(child, depth: depth + 1, budget: &budget, visit) { return true }
+            if walkUI(child, depth: depth + 1, budget: &budget, firefoxHosts: firefoxHosts, visit) { return true }
         }
         return false
     }
@@ -175,7 +178,7 @@ final class BrowserScanner {
     /// Apple's popup is normally a window of its own, so those are searched first; the browser's main windows (a much
     /// bigger tree) are only walked if it isn't found there. If a second popup exists in a main window the first pass
     /// won't see it, which is safe: two popups mean two code windows, and the policy refuses to type then.
-    func extensionPopups(pid: pid_t) -> [PopupReading] {
+    func extensionPopups(pid: pid_t, firefoxHosts: [String: String]) -> [PopupReading] {
         let appEl = app(pid)
         let focus = AX.focused(appEl)
         let focusFrame = focus.flatMap(Self.frame)
@@ -187,15 +190,21 @@ final class BrowserScanner {
             var popups: [PopupReading] = []
             for window in windows {
                 var budget = 2500
-                walkUI(window, budget: &budget) { el, role, kind in
+                walkUI(window, budget: &budget, firefoxHosts: firefoxHosts) { el, role, kind in
                     guard let kind else { return .descend }
                     sawWebArea = true
                     guard kind == .officialExtension, let url = AX.url(el) else { return kind == .browserUI ? .descend : .skipChildren }
-                    let fields = AX.descendants(of: el, maxDepth: 25) { AX.role($0) == kAXTextFieldRole }
+                    var fields: [AXUIElement] = []
+                    var links: [AXUIElement] = []
+                    AX.walk(el, maxDepth: 25) { child in
+                        let role = AX.role(child)
+                        if role == kAXTextFieldRole { fields.append(child) }
+                        else if role == "AXLink" { links.append(child) }
+                    }
                     let frames = fields.map(Self.frame)
                     let focused = focusFrame.flatMap { ff in frames.firstIndex { Self.sameSpot($0, ff) } }
                     let area = Self.frame(el)
-                    let close = AX.descendants(of: el, maxDepth: 25) { AX.role($0) == "AXLink" }.first { link in
+                    let close = links.first { link in
                         guard let f = Self.frame(link), let a = area else { return false }
                         return f.minY - a.minY < 40 && a.maxX - f.maxX < 60      // top-right corner
                     }
@@ -208,6 +217,7 @@ final class BrowserScanner {
             return popups
         }
 
+        if !firefoxHosts.isEmpty { return scan(windows) }
         var popups = scan(windows.filter { !isMain($0) })
         if popups.isEmpty { popups = scan(windows.filter(isMain)) }
         if !sawWebArea, forcedWebAX.insert(pid).inserted {
@@ -215,6 +225,37 @@ final class BrowserScanner {
             AXUIElementSetAttributeValue(appEl, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
         }
         return popups
+    }
+
+    /// Firefox's privileged debugging page presents IDs and manifest URLs in the same add-on card.
+    /// Reject ambiguous mappings and only inspect the exact browser-internal page.
+    func firefoxExtensionHosts(pid: pid_t) -> [String: String] {
+        let root = app(pid)
+        let areas = AX.windows(root).flatMap { AX.descendants(of: $0, maxDepth: 30) {
+            AX.role($0) == "AXWebArea" && AX.url($0) == "about:debugging#/runtime/this-firefox"
+        }}
+        guard areas.count == 1, let area = areas.first else { return [:] }
+        let leaves = AX.descendants(of: area, maxDepth: 30) { AX.children($0).isEmpty }
+        var result: [String: String] = [:]
+        for id in FirefoxExtension.officialIDs {
+            let matches = leaves.filter { AX.string($0, kAXValueAttribute) == id || AX.string($0, kAXTitleAttribute) == id }
+            guard matches.count == 1 else { continue }
+            var parent = AX.parent(matches[0])
+            for _ in 0..<6 {
+                guard let node = parent else { break }
+                let links = AX.descendants(of: node, maxDepth: 12) { AX.role($0) == "AXLink" }
+                let urls = links.compactMap { AX.url($0) }.compactMap { URLComponents(string: $0) }
+                let valid = Set(urls.compactMap { parts -> String? in
+                    guard parts.scheme == "moz-extension", parts.path == "/manifest.json",
+                          let host = parts.host, let uuid = UUID(uuidString: host) else { return nil }
+                    return uuid.uuidString.lowercased()
+                })
+                if valid.count == 1, let host = valid.first { result[id] = host; break }
+                if valid.count > 1 { break }
+                parent = AX.parent(node)
+            }
+        }
+        return result
     }
 
     /// One-line description of what the browser exposes, for diagnostics. Only kinds and URL schemes, never addresses.
