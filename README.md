@@ -8,6 +8,8 @@
   No more manual 6-digit code entry. Secure utility to automate iCloud Passwords pairing for third-party browsers on macOS.
 </p>
 
+> **Fork notice:** This is a fork of [AutoPass](https://github.com/ZhehanZhang/AutoPass), originally created by [Zhehan Zhang](https://github.com/ZhehanZhang). DrRetroMod created this fork to add Mozilla Firefox support for automatic iCloud Passwords pairing. The original project and its creator deserve the credit for AutoPass; Firefox support and the releases in this repository are maintained in this fork.
+
 <p align="center">
   <b>English</b> · <a href="docs/readme/README.zh-Hans.md">简体中文</a> · <a href="docs/readme/README.zh-Hant.md">繁體中文</a> · <a href="docs/readme/README.es.md">Español</a> · <a href="docs/readme/README.fr.md">Français</a> · <a href="docs/readme/README.de.md">Deutsch</a> · <a href="docs/readme/README.ja.md">日本語</a> · <a href="docs/readme/README.ko.md">한국어</a> · <a href="docs/readme/README.pt-BR.md">Português (Brasil)</a> · <a href="docs/readme/README.ru.md">Русский</a> · <a href="docs/readme/README.it.md">Italiano</a>
 </p>
@@ -28,7 +30,7 @@ Apple's iCloud Passwords extension for Chrome, Edge, Firefox, Vivaldi, Brave, Ar
 
 ## Install
 
-1. **Download** the latest `AutoPass-x.y.z.zip` from [Releases](https://github.com/ZhehanZhang/AutoPass/releases), unzip it and move AutoPass to Applications. This fork's release is not notarized and runs on macOS 14 or later, on Apple silicon and Intel.
+1. **Download** the latest `AutoPass-x.y.z.zip` from [Releases](https://github.com/DrRetroMod/AutoPass/releases), unzip it and move AutoPass to Applications. This fork’s builds are not signed with a Developer ID or notarized by Apple. They run on macOS 14 or later, on Apple silicon and Intel.
 2. **Add iCloud Passwords to your browser.** If it isn't there, AutoPass offers to install it or turn it on for you. Pinning it to the toolbar is optional.
 3. **Open AutoPass and allow Accessibility** when it asks. AutoPass can't see Apple's code window or type without it, and it carries on by itself as soon as you turn it on in System Settings.
 
